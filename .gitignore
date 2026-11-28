@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.pyc
+rps_capture.png
+hand_landmarker.task
