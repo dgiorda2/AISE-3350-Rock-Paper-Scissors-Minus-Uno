@@ -57,11 +57,10 @@ MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/"
              "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task")
 
 SHAPE_NAMES = {"R": "Rock", "P": "Paper", "S": "Scissors"}
-SHAPE_COLORS = {"S": (255, 0, 0), "P": (0, 255, 0), "R": (0, 0, 255), None: (255, 255, 255)}  # BGR
+SHAPE_COLORS = {"S": (255, 0, 0), "P": (0, 255, 0), "R": (0, 0, 255), None: (255, 255, 255)}
 
 
 def make_detector():
-    """Load MediaPipe's hand landmark model (downloaded once)."""
     if not os.path.exists(MODEL_PATH):
         print("Downloading hand model...")
         urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
@@ -114,7 +113,6 @@ def rockDetection(lm):
 
 
 def classify_hand(lm):
-    """Return 'R', 'P', 'S', or None if the gesture is unclear."""
     if scissorsDetection(lm):
         return "S"
     if paperDetection(lm):
@@ -125,10 +123,6 @@ def classify_hand(lm):
 
 
 def detect_hands(frame_bgr, detector):
-    """
-    Run the hand model on one image.
-    Returns a list of hands: {"shape": 'R'/'P'/'S'/None, "box": (x1, y1, x2, y2), "cx": centre x}
-    """
     height, width = frame_bgr.shape[:2]
     rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
     result = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
@@ -145,10 +139,6 @@ def detect_hands(frame_bgr, detector):
 # STEP 2: whose hands are whose
 # =============================================================================
 def assign_players(hands, width):
-    """
-    Split hands by the middle line, then order each player's hands left -> right
-    on screen. Returns (my_hands, their_hands, problem); problem is None when OK.
-    """
     left = sorted([h for h in hands if h["cx"] < width / 2], key=lambda h: h["cx"])
     right = sorted([h for h in hands if h["cx"] >= width / 2], key=lambda h: h["cx"])
     mine, theirs = (left, right) if MY_SIDE == "left" else (right, left)
@@ -165,7 +155,6 @@ def assign_players(hands, width):
 # STEP 3: ask the strategy which hand to keep
 # =============================================================================
 def get_advice(mine, theirs, rng=RNG):
-    """Shapes in screen order (left hand on screen first) -> strategy recommendation."""
     my_shapes = (mine[0]["shape"], mine[1]["shape"])
     their_shapes = (theirs[0]["shape"], theirs[1]["shape"])
     return recommend(my_shapes, their_shapes, rng)
@@ -175,7 +164,6 @@ def get_advice(mine, theirs, rng=RNG):
 # STEP 4: draw
 # =============================================================================
 def draw_hands(frame, hands):
-    """Label every detected hand and draw the player split (the original display)."""
     height, width = frame.shape[:2]
     for h in hands:
         x1, y1, x2, y2 = h["box"]
@@ -190,7 +178,6 @@ def draw_hands(frame, hands):
 
 
 def draw_advice(frame, mine, advice):
-    """Mark OUR hand to keep (thick green) and the one to withdraw, with the odds."""
     height, width = frame.shape[:2]
     for i, h in enumerate(mine):
         x1, y1, x2, y2 = h["box"]
@@ -220,20 +207,19 @@ def print_advice(mine, theirs, advice):
 
 
 # =============================================================================
-# ONE PHOTO: steps 1 -> 4 (used by the webcam loop and for the sample images)
+# ONE PHOTO: steps 1 -> 4
 # =============================================================================
 def analyze_frame(frame, detector, rng=RNG, verbose=True):
-    """Returns a dict with the hands, any problem, the advice, and an annotated image."""
-    hands = detect_hands(frame, detector)                                 # STEP 1
-    mine, theirs, problem = assign_players(hands, frame.shape[1])         # STEP 2
+    hands = detect_hands(frame, detector)
+    mine, theirs, problem = assign_players(hands, frame.shape[1])
     annotated = draw_hands(frame.copy(), hands)
     advice = None
     if problem:
         if verbose:
             print("No recommendation:", problem)
     else:
-        advice = get_advice(mine, theirs, rng)                            # STEP 3
-        draw_advice(annotated, mine, advice)                              # STEP 4
+        advice = get_advice(mine, theirs, rng)
+        draw_advice(annotated, mine, advice)
         if verbose:
             print_advice(mine, theirs, advice)
     return {"hands": hands, "mine": mine, "theirs": theirs, "problem": problem,
@@ -241,7 +227,6 @@ def analyze_frame(frame, detector, rng=RNG, verbose=True):
 
 
 def analyze_image(path, detector=None, rng=RNG, save_to=None):
-    """Analyse one saved photo. Saves the annotated image if save_to is given."""
     frame = cv2.imread(path)
     if frame is None:
         raise FileNotFoundError(f"Could not read image: {path}")
@@ -298,6 +283,7 @@ def run_webcam(camera_index=0):
             if problem is None:
                 capture_start = capture_start or time.time()
                 remaining = CAPTURE_DELAY - (time.time() - capture_start)
+
                 if remaining > 0:
                     cv2.putText(display, f"CAPTURING IN {remaining:.1f}",
                                 (display.shape[1] // 2 - 170, display.shape[0] // 2),
@@ -315,6 +301,7 @@ def run_webcam(camera_index=0):
                         print("PICTURE CAPTURED (capture_image.jpg). Press R to reveal the advice.")
             else:
                 capture_start = None
+
         else:
             # ---------------- FROZEN: show the photo, not the live camera ----------------
             if revealed:
@@ -327,10 +314,13 @@ def run_webcam(camera_index=0):
         # Shrink the picture to fit the screen (saved photos stay full size)
         scale = WINDOW_WIDTH / display.shape[1]
         cv2.imshow("RPS-1", cv2.resize(display, None, fx=scale, fy=scale))
+
         key = cv2.waitKey(1) & 0xFF
+
 
         if key == ord("q"):
             break
+
         if key == ord("r") and captured is not None and not revealed:
             revealed = True
             print_advice(captured["mine"], captured["theirs"], captured["advice"])
