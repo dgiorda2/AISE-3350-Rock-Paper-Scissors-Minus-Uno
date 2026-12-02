@@ -20,7 +20,7 @@ Capture setup and assumptions (state these in the report):
   * Exactly 2 recognised hands on each side, otherwise no recommendation is made.
 
 How to run:
-  python RpsPlay.py                   live webcam (keys: R reveal, N next round, Q quit)
+  python RpsPlay.py                   live webcam, round after round (R reveal, N/SPACE next round, Q quit)
   python RpsPlay.py photo.jpg          analyse one saved photo (for the 5 sample images)
 
 From a notebook:
@@ -48,6 +48,7 @@ from rps1_strategy import recommend
 # =============================================================================
 MY_SIDE = "left"                       # which half of the screen is OUR player
 CAPTURE_DELAY = 0.5                    # seconds all 4 hands must be steady before capture
+FLIP_CAMERA = True                     # mirror the webcam left-right (set False if it looks backwards)
 WINDOW_WIDTH = 960                     # on-screen window width in pixels (smaller = smaller window)
 RNG = np.random.default_rng()          # pass a seed here for repeatable tests
 
@@ -76,27 +77,40 @@ def make_detector():
 
 # =============================================================================
 # STEP 1: find the hands and label each one
-# Gesture rules (unchanged from the original): in image coordinates y grows
-# DOWNWARD, so "tip.y < joint.y" means the fingertip is ABOVE the joint = finger up.
+# Gesture rules (updated version with a safety margin): in image coordinates y
+# grows DOWNWARD, so "tip.y < joint.y" means the fingertip is ABOVE the joint
+# = finger up. The margin means a finger must be clearly up or clearly down;
+# a borderline finger gives "unknown" instead of a wrong label.
 # Landmarks: 8 index tip, 12 middle tip, 16 ring tip, 20 pinky tip;
-#            6/10/14/18 = the middle joint of each finger; 5/9/13/17 = knuckles.
+#            6/10/14/18 = the middle joint (PIP) of each finger.
 # =============================================================================
+GESTURE_MARGIN = 0.005                 # fraction of image height (0.005 of 720 px = ~4 px)
+
+
+def finger_up(lm, tip, joint, m=GESTURE_MARGIN):
+    return lm[tip].y < lm[joint].y - m
+
+
+def finger_down(lm, tip, joint, m=GESTURE_MARGIN):
+    return lm[tip].y > lm[joint].y + m
+
+
 def scissorsDetection(lm):
-    """Index + middle up, ring + pinky down."""
-    return (lm[8].y < lm[6].y and lm[12].y < lm[10].y
-            and lm[16].y > lm[14].y and lm[20].y > lm[18].y)
+    """Index + middle clearly up, ring + pinky clearly down."""
+    return (finger_up(lm, 8, 6) and finger_up(lm, 12, 10)
+            and finger_down(lm, 16, 14) and finger_down(lm, 20, 18))
 
 
 def paperDetection(lm):
-    """All four fingers up."""
-    return (lm[8].y < lm[6].y and lm[12].y < lm[10].y
-            and lm[16].y < lm[14].y and lm[20].y < lm[18].y)
+    """All four fingers clearly up."""
+    return (finger_up(lm, 8, 6) and finger_up(lm, 12, 10)
+            and finger_up(lm, 16, 14) and finger_up(lm, 20, 18))
 
 
 def rockDetection(lm):
-    """All four fingertips below their knuckles (fist)."""
-    return (lm[8].y > lm[5].y and lm[12].y > lm[9].y
-            and lm[16].y > lm[13].y and lm[20].y > lm[17].y)
+    """All four fingertips clearly below their middle joints (fist)."""
+    return (finger_down(lm, 8, 6) and finger_down(lm, 12, 10)
+            and finger_down(lm, 16, 14) and finger_down(lm, 20, 18))
 
 
 def classify_hand(lm):
@@ -223,7 +237,7 @@ def analyze_frame(frame, detector, rng=RNG, verbose=True):
         if verbose:
             print_advice(mine, theirs, advice)
     return {"hands": hands, "mine": mine, "theirs": theirs, "problem": problem,
-            "advice": advice, "image": annotated}
+            "advice": advice, "image": annotated, "image_raw": frame}
 
 
 def analyze_image(path, detector=None, rng=RNG, save_to=None):
@@ -239,31 +253,48 @@ def analyze_image(path, detector=None, rng=RNG, save_to=None):
 
 
 # =============================================================================
-# LIVE WEBCAM GAME
-# The advice is kept HIDDEN until R is pressed, so the opponent can't see it
-# before both players have chosen (the brief requires this).
+# LIVE WEBCAM GAME (plays round after round until Q)
+#   1. LIVE: wait for 4 clear hands, count down, take the photo.
+#   2. FROZEN: the screen freezes on that photo with its boxes. Moving your
+#      hands (e.g. to the keyboard) no longer changes anything.
+#      The advice stays HIDDEN until R is pressed, so the opponent can't see it
+#      before both players have chosen (the brief requires this).
+#   3. Press N (or SPACE) to go back to the live camera for the next round.
+#   Keys: R = reveal advice, N / SPACE = next round, Q = quit.
 # =============================================================================
+def put_help(img, text):
+    """Instruction line at the top of the screen."""
+    cv2.rectangle(img, (0, 70), (img.shape[1], 115), (0, 0, 0), -1)
+    cv2.putText(img, text, (20, 102), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+    return img
+
+
 def run_webcam(camera_index=0):
     detector = make_detector()
     cap = cv2.VideoCapture(camera_index)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-
     cv2.namedWindow("RPS-1", cv2.WINDOW_NORMAL)      # window can be resized by dragging
+
     capture_start = None
-    captured = None                                  # result of the last capture
+    captured = None                                  # None = LIVE, otherwise = FROZEN on this photo
+    revealed = False
+    round_number = 1
+    print(f"\nRound {round_number}: show 4 hands (R = reveal, N/SPACE = next round, Q = quit)")
 
     while True:
-        ok, frame = cap.read()
-        if not ok:
-            print("Camera frame not available")
-            break
-
         if captured is None:
-            # --- Looking for 4 clear hands, then a short countdown, then capture ---
+            # ---------------- LIVE: look for 4 clear hands ----------------
+            ok, frame = cap.read()
+            if not ok:
+                print("Camera frame not available")
+                break
+            if FLIP_CAMERA:
+                frame = cv2.flip(frame, 1)           # 1 = flip left-right
             hands = detect_hands(frame, detector)
             _, _, problem = assign_players(hands, frame.shape[1])
-            display = draw_hands(frame.copy(), hands)
+            display = put_help(draw_hands(frame.copy(), hands),
+                               f"Round {round_number}: show 4 hands      Q = quit")
             if problem is None:
                 capture_start = capture_start or time.time()
                 remaining = CAPTURE_DELAY - (time.time() - capture_start)
@@ -272,36 +303,42 @@ def run_webcam(camera_index=0):
                                 (display.shape[1] // 2 - 170, display.shape[0] // 2),
                                 cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3)
                 else:
+                    # Take the photo and freeze on it
                     cv2.imwrite("capture_image.jpg", frame)
-                    print("\nPICTURE CAPTURED (saved as capture_image.jpg)")
-                    captured = analyze_frame(frame, detector, verbose=False)
-                    revealed = False
-                    if captured["advice"] is None:       # safety: retry if the photo failed
-                        print("No recommendation:", captured["problem"])
-                        captured, capture_start = None, None
+                    result = analyze_frame(frame, detector, verbose=False)
+                    if result["advice"] is None:     # safety: photo didn't work, keep looking
+                        print("No recommendation:", result["problem"])
+                        capture_start = None
+                    else:
+                        captured, revealed = result, False
+                        cv2.imwrite(f"round_{round_number}_result.jpg", captured["image"])
+                        print("PICTURE CAPTURED (capture_image.jpg). Press R to reveal the advice.")
             else:
                 capture_start = None
         else:
-            # --- Captured: show it, advice hidden until R ---
+            # ---------------- FROZEN: show the photo, not the live camera ----------------
             if revealed:
-                display = captured["image"].copy()
+                display = put_help(captured["image"].copy(),
+                                   "N / SPACE = next round      Q = quit")
             else:
-                display = draw_hands(frame.copy(), captured["hands"])
-                cv2.putText(display, "Advice ready: Player One press R to reveal",
-                            (40, display.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX,
-                            1.0, (255, 255, 255), 2)
+                display = put_help(draw_hands(captured["image_raw"].copy(), captured["hands"]),
+                                   "Player One: press R to reveal the advice      Q = quit")
 
-        # Shrink the picture to fit the screen (the saved photo stays full size)
+        # Shrink the picture to fit the screen (saved photos stay full size)
         scale = WINDOW_WIDTH / display.shape[1]
         cv2.imshow("RPS-1", cv2.resize(display, None, fx=scale, fy=scale))
         key = cv2.waitKey(1) & 0xFF
+
         if key == ord("q"):
             break
         if key == ord("r") and captured is not None and not revealed:
             revealed = True
             print_advice(captured["mine"], captured["theirs"], captured["advice"])
-        if key == ord("n"):                          # next round
-            captured, capture_start = None, None
+            print(f"Result image saved as round_{round_number}_result.jpg")
+        if key in (ord("n"), ord(" ")) and captured is not None:
+            captured, capture_start, revealed = None, None, False
+            round_number += 1
+            print(f"\nRound {round_number}: show 4 hands")
 
     cap.release()
     detector.close()
