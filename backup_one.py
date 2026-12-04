@@ -3,10 +3,19 @@ import mediapipe as mp
 import os
 import urllib.request
 import math
+import time
 
-# --------------------------------------------------
-# Download MediaPipe hand model if it doesn't exist
-# --------------------------------------------------
+cap = cv2.VideoCapture(0)
+
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+ret, frame = cap.read()
+
+cv2.imshow("Camera", frame)
+
+
+# MediaPipe setup
 
 MODEL_PATH = "hand_landmarker.task"
 
@@ -17,14 +26,8 @@ MODEL_URL = (
 )
 
 if not os.path.exists(MODEL_PATH):
-    print("Downloading hand tracking model...")
     urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
-    print("Hand tracking model downloaded.")
 
-
-# --------------------------------------------------
-# Set up MediaPipe Hand Landmarker
-# --------------------------------------------------
 
 BaseOptions = mp.tasks.BaseOptions
 HandLandmarker = mp.tasks.vision.HandLandmarker
@@ -36,261 +39,207 @@ options = HandLandmarkerOptions(
         model_asset_path=MODEL_PATH
     ),
     running_mode=VisionRunningMode.IMAGE,
-    num_hands=2,
+    num_hands=4,
     min_hand_detection_confidence=0.5,
     min_hand_presence_confidence=0.5,
     min_tracking_confidence=0.5
 )
 
-detector = HandLandmarker.create_from_options(options)
+hand = HandLandmarker.create_from_options(options)
 
 
-# --------------------------------------------------
-# Finger detection
-# --------------------------------------------------
+# Functions To Detect Hand Gestures
 
-def distance(point1, point2):
-    return math.sqrt(
-        (point1.x - point2.x) ** 2 +
-        (point1.y - point2.y) ** 2
-    )
+def scissorsDetection(landmarks):
 
+    if landmarks[8].y < landmarks[6].y:
 
-def finger_is_extended(landmarks, tip, pip, mcp, wrist):
-    """
-    Determines whether a finger is extended by comparing
-    the distance from the fingertip to the wrist against
-    the PIP joint to the wrist.
-    """
+        if landmarks[12].y < landmarks[10].y:
 
-    tip_distance = distance(landmarks[tip], landmarks[wrist])
-    pip_distance = distance(landmarks[pip], landmarks[wrist])
+            if landmarks[16].y > landmarks[14].y:
 
-    return tip_distance > pip_distance * 1.15
+                if landmarks[20].y > landmarks[18].y:
+
+                    return True
+
+    return False
 
 
-def classify_hand(landmarks):
+def paperDetection(landmarks):
 
-    # MediaPipe landmark indices:
-    #
-    # Index:
-    # Tip = 8
-    # PIP = 6
-    # MCP = 5
-    #
-    # Middle:
-    # Tip = 12
-    # PIP = 10
-    # MCP = 9
-    #
-    # Ring:
-    # Tip = 16
-    # PIP = 14
-    # MCP = 13
-    #
-    # Pinky:
-    # Tip = 20
-    # PIP = 18
-    # MCP = 17
-    #
-    # Wrist = 0
+    if landmarks[8].y < landmarks[6].y:
 
-    wrist = 0
+        if landmarks[12].y < landmarks[10].y:
 
-    index_extended = finger_is_extended(
-        landmarks, 8, 6, 5, wrist
-    )
+            if landmarks[16].y < landmarks[14].y:
 
-    middle_extended = finger_is_extended(
-        landmarks, 12, 10, 9, wrist
-    )
+                if landmarks[20].y < landmarks[18].y:
 
-    ring_extended = finger_is_extended(
-        landmarks, 16, 14, 13, wrist
-    )
+                    return True
 
-    pinky_extended = finger_is_extended(
-        landmarks, 20, 18, 17, wrist
-    )
-
-    fingers = [
-        index_extended,
-        middle_extended,
-        ring_extended,
-        pinky_extended
-    ]
-
-    extended_count = sum(fingers)
-
-    # ----------------------------------------------
-    # Rock
-    # ----------------------------------------------
-
-    if extended_count == 0:
-        return "ROCK"
-
-    # ----------------------------------------------
-    # Paper
-    # ----------------------------------------------
-
-    if extended_count == 4:
-        return "PAPER"
-
-    # ----------------------------------------------
-    # Scissors
-    # ----------------------------------------------
-
-    if (
-        index_extended
-        and middle_extended
-        and not ring_extended
-        and not pinky_extended
-    ):
-        return "SCISSORS"
-
-    # ----------------------------------------------
-    # Anything else
-    # ----------------------------------------------
-
-    return "UNKNOWN"
+    return False
 
 
-# --------------------------------------------------
-# Open webcam
-# --------------------------------------------------
+def rockDetection(landmarks):
 
-cap = cv2.VideoCapture(0)
+    if landmarks[8].y > landmarks[5].y:
+
+        if landmarks[12].y > landmarks[9].y:
+
+            if landmarks[16].y > landmarks[13].y:
+
+                if landmarks[20].y > landmarks[17].y:
+
+                    return True
+
+    return False
+
+
+capture_ready = True
+capture_start_time = None
+
 
 while True:
 
-    ret, frame = cap.read()
+    success, frame = cap.read()
 
-    if not ret:
-        print("Could not access camera.")
-        break
+    if success:
 
-    # Flip camera horizontally
-    frame = cv2.flip(frame, 1)
+        gestures = []
 
-    # Get frame dimensions
-    height, width, _ = frame.shape
+        height, width, _ = frame.shape
 
-    # Convert OpenCV image to RGB
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        RGB_frame = cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
 
-    mp_image = mp.Image(
-        image_format=mp.ImageFormat.SRGB,
-        data=rgb_frame
-    )
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB,data=RGB_frame)
 
-    # Detect hands
-    results = detector.detect(mp_image)
+        result = hand.detect(mp_image)
 
-    # --------------------------------------------------
-    # Process each detected hand
-    # --------------------------------------------------
+        if result.hand_landmarks:
 
-    for hand_landmarks in results.hand_landmarks:
+            for hand_landmarks in result.hand_landmarks:
 
-        # ----------------------------------------------
-        # Classify hand
-        # ----------------------------------------------
+                x_box_coords = []
+                y_box_coords = []
 
-        gesture = classify_hand(hand_landmarks)
+                for landmark in hand_landmarks:
 
-        # ----------------------------------------------
-        # Find bounding box
-        # ----------------------------------------------
+                    x = int(landmark.x * width)
+                    y = int(landmark.y * height)
 
-        x_coordinates = [
-            int(landmark.x * width)
-            for landmark in hand_landmarks
-        ]
+                    x_box_coords.append(x)
+                    y_box_coords.append(y)
 
-        y_coordinates = [
-            int(landmark.y * height)
-            for landmark in hand_landmarks
-        ]
+                    # Landmark circles removed for performance
+                    # cv2.circle(
+                    #     frame,
+                    #     (x, y),
+                    #     5,
+                    #     (0, 255, 0),
+                    #     -1
+                    # )
 
-        x_min = min(x_coordinates)
-        x_max = max(x_coordinates)
-        y_min = min(y_coordinates)
-        y_max = max(y_coordinates)
+                min_x = min(x_box_coords)
+                max_x = max(x_box_coords)
+                min_y = min(y_box_coords)
+                max_y = max(y_box_coords)
 
-        # Add padding around hand
-        padding = 20
+                box_color = (255, 255, 255)
 
-        x_min = max(0, x_min - padding)
-        y_min = max(0, y_min - padding)
-        x_max = min(width, x_max + padding)
-        y_max = min(height, y_max + padding)
+                Text = "No Gesture/Unknown Gesture"
 
-        # ----------------------------------------------
-        # Choose barrier color
-        # ----------------------------------------------
+                if(scissorsDetection(hand_landmarks)):
 
-        if gesture == "ROCK":
-            barrier_color = (0, 0, 255)
+                    box_color = (255, 0, 0)
+                    Text = "Scissors"
 
-        elif gesture == "PAPER":
-            barrier_color = (0, 255, 0)
+                elif(paperDetection(hand_landmarks)):
 
-        elif gesture == "SCISSORS":
-            barrier_color = (255, 0, 0)
+                    box_color = (0, 255, 0)
+                    Text = "Paper"
 
-        else:
-            barrier_color = (255, 255, 255)
+                elif(rockDetection(hand_landmarks)):
 
-        # ----------------------------------------------
-        # Draw barrier
-        # ----------------------------------------------
+                    box_color = (0, 0, 255)
+                    Text = "Rock"
 
-        cv2.rectangle(
-            frame,
-            (x_min, y_min),
-            (x_max, y_max),
-            barrier_color,
-            4
-        )
+                gestures.append(Text)
 
-        # ----------------------------------------------
-        # Draw label
-        # ----------------------------------------------
+                cv2.rectangle(
+                    frame,
+                    (min_x, min_y),
+                    (max_x, max_y),
+                    box_color,
+                    2
+                )
 
-        label_x = x_min
-        label_y = y_min - 10
-
-        # If label would go off the top of the screen,
-        # put it below the box instead
-        if label_y < 25:
-            label_y = y_max + 25
-
-        cv2.putText(
-            frame,
-            gesture,
-            (label_x, label_y),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7,
-            barrier_color,
-            2,
-            cv2.LINE_AA
-        )
-
-    # --------------------------------------------------
-    # Display camera
-    # --------------------------------------------------
-
-    cv2.imshow("RPS-1 Hand Recognition", frame)
-
-    # Press Q to quit
-    if cv2.waitKey(1) & 0xFF == ord("q"):
-        break
+                cv2.putText(
+                    frame,
+                    Text,
+                    (min_x, min_y - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.9,
+                    box_color,
+                    2
+                )
 
 
-# --------------------------------------------------
-# Clean up
-# --------------------------------------------------
+        cv2.line(frame,(width // 2, 0),(width // 2, height),(0, 0, 0),10)
+
+        cv2.putText(frame,"Player One",(width // 6, 50),cv2.FONT_HERSHEY_SIMPLEX,1.5,(255, 255, 255),2)
+
+        cv2.putText(frame,"Player Two",(int(width * 0.67), 50),cv2.FONT_HERSHEY_SIMPLEX,1.5,(255, 255, 255),2)
+
+
+        # Picture capture
+
+        all_hands_valid = (len(gestures) == 4 and gestures[0] != "No Gesture/Unknown Gesture" and gestures[1] != "No Gesture/Unknown Gesture" and gestures[2] != "No Gesture/Unknown Gesture" and gestures[3] != "No Gesture/Unknown Gesture")
+
+
+        if all_hands_valid and capture_ready:
+
+            if capture_start_time is None:
+
+                capture_start_time = time.time()
+
+            elapsed_time = time.time() - capture_start_time
+
+            remaining_time = 0.5 - elapsed_time
+
+            if remaining_time > 0:
+
+                cv2.putText(frame,f"CAPTURING IN {remaining_time:.1f}",(width // 2 - 170, height // 2),cv2.FONT_HERSHEY_SIMPLEX,1.2,(255, 255, 255),3)
+
+            else:
+
+                captured_frame = frame.copy()
+
+                cv2.imwrite("capture_image.jpg",captured_frame)
+
+                print()
+                print("==============================")
+                print("PICTURE CAPTURED")
+                print("==============================")
+                print("Saved as capture_image.jpg")
+                print()
+
+                capture_ready = False
+
+
+        # Reset capture once the four-hand condition is no longer true
+
+        if not all_hands_valid:
+
+            capture_start_time = None
+            capture_ready = True
+
+
+        cv2.imshow("capture image", frame)
+
+        if cv2.waitKey(1) == ord('q'):
+            break
+
 
 cap.release()
-detector.close()
+hand.close()
 cv2.destroyAllWindows()
